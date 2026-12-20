@@ -319,6 +319,7 @@
     } else if (setsFor(day, i) >= targetSets(item)) {
       toast(ex.name + ' er ferdig! ' + praise);
       startRestAfter(day, i, timedDone ? '' : ex.name + ' er ferdig. ');
+      autoAdvance(day, i);
     } else {
       toast(praise + ' Sett ' + setsFor(day, i) + ' av ' + targetSets(item) + ' er tatt.');
       startRestAfter(day, i, timedDone ? '' : praise + ' ');
@@ -831,6 +832,113 @@
     ]);
   }
 
+  // ---- Én øvelse om gangen på bred skjerm (iPad) -------------------------
+  //
+  // Øvelsene ligger side om side, og bare én vises. Når alle settene i en øvelse
+  // er tatt, glir neste øvelse inn fra høyre. Du kan også sveipe, bruke pilene,
+  // trykke på navnene øverst eller bruke piltastene.
+
+  var slide = null;        // { day, i }: øvelsen som vises
+  var shownSlide = null;   // { day, i }: det som ble vist sist, så overgangen kan animeres
+  var slideTimer = null;
+
+  function firstOpen(day) {
+    var items = PLAN[day - 1].items;
+    for (var i = 0; i < items.length; i++) if (setsFor(day, i) < targetSets(items[i])) return i;
+    return items.length - 1;
+  }
+
+  function slideIndex(day) {
+    if (!slide || slide.day !== day) slide = { day: day, i: firstOpen(day) };
+    return slide.i;
+  }
+
+  function goSlide(day, i) {
+    var n = PLAN[day - 1].items.length;
+    if (i < 0 || i >= n) return;
+    if (slideTimer) { clearTimeout(slideTimer); slideTimer = null; }
+    slide = { day: day, i: i };
+    render();
+  }
+
+  // Kalles når et sett er tatt: er øvelsen ferdig, gli videre etter et øyeblikk.
+  function autoAdvance(day, i) {
+    if (!document.body.classList.contains('wide')) return;
+    if (slideTimer) clearTimeout(slideTimer);
+    slideTimer = setTimeout(function () {
+      slideTimer = null;
+      if (state.done[day]) return;
+      var items = PLAN[day - 1].items;
+      for (var k = i + 1; k < items.length; k++) {
+        if (setsFor(day, k) < targetSets(items[k])) { slide = { day: day, i: k }; render(); return; }
+      }
+    }, 900);
+  }
+
+  function carousel(day, items) {
+    var cur = slideIndex(day);
+    var from = shownSlide && shownSlide.day === day ? shownSlide.i : cur;
+    shownSlide = { day: day, i: cur };
+
+    var track = h('div', { class: 'ex-track' },
+      items.map(function (item, i) {
+        var card = exerciseCard(day, item, i);
+        if (i !== cur) { card.setAttribute('aria-hidden', 'true'); card.inert = true; }
+        return h('div', { class: 'ex-slide' }, [card]);
+      }));
+    track.style.transform = 'translateX(' + (-from * 100) + '%)';
+    if (from !== cur) {
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          track.classList.add('animate');
+          track.style.transform = 'translateX(' + (-cur * 100) + '%)';
+        });
+      });
+    }
+
+    // Sveip til siden. Loddrette bevegelser er vanlig rulling og overlates til nettleseren.
+    var x0 = null, y0 = null;
+    track.addEventListener('touchstart', function (e) {
+      x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    }, { passive: true });
+    track.addEventListener('touchend', function (e) {
+      if (x0 === null) return;
+      var dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) goSlide(day, cur + (dx < 0 ? 1 : -1));
+    });
+
+    var tabs = items.map(function (item, i) {
+      var finished = setsFor(day, i) >= targetSets(item);
+      return h('button', {
+        class: 'slide-tab' + (finished ? ' finished' : ''), type: 'button',
+        'aria-current': i === cur ? 'step' : null,
+        onclick: function () { goSlide(day, i); },
+      }, [
+        h('span', { class: 'ex-num', text: finished ? '✓' : String(i + 1) }),
+        document.createTextNode(EXERCISES[item[0]].name),
+      ]);
+    });
+
+    return h('div', { class: 'carousel' }, [
+      h('div', { class: 'slide-nav' }, [
+        h('button', { class: 'slide-arrow', type: 'button', 'aria-label': 'Forrige øvelse', text: '‹',
+          disabled: cur === 0, onclick: function () { goSlide(day, cur - 1); } }),
+        h('div', { class: 'slide-tabs' }, tabs),
+        h('button', { class: 'slide-arrow', type: 'button', 'aria-label': 'Neste øvelse', text: '›',
+          disabled: cur === items.length - 1, onclick: function () { goSlide(day, cur + 1); } }),
+      ]),
+      h('div', { class: 'ex-viewport' }, [track]),
+    ]);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (!slide || !document.body.classList.contains('wide') || location.hash === '#oversikt') return;
+    if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === 'ArrowRight') goSlide(slide.day, slide.i + 1);
+    else if (e.key === 'ArrowLeft') goSlide(slide.day, slide.i - 1);
+  });
+
   // Feiring rett etter at en dag er fullført.
   function renderCelebration(root, day) {
     var entry = PLAN[day - 1];
@@ -934,7 +1042,11 @@
 
     if (entry.type === 'work') {
       side.appendChild(coachCard(day));
-      entry.items.forEach(function (item, i) { main.appendChild(exerciseCard(day, item, i)); });
+      if (document.body.classList.contains('wide')) {
+        main.appendChild(carousel(day, entry.items));
+      } else {
+        entry.items.forEach(function (item, i) { main.appendChild(exerciseCard(day, item, i)); });
+      }
 
       if (done) {
         main.appendChild(doneRow(day, done));
