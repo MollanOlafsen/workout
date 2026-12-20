@@ -674,3 +674,45 @@ body.wide .grid { gap: 10px; }
 body.wide .cell { font-size: 22px; }
 body.wide main[data-route="oversikt"] { max-width: 820px; }
 @media (min-width: 700px) { main { max-width: 680px; } }
+
+/* ---- iPad: én øvelse om gangen, som glir sideveis ---- */
+
+.carousel { display: flex; flex-direction: column; gap: 12px; }
+.slide-nav { display: flex; align-items: center; gap: 8px; }
+.slide-tabs { flex: 1; display: flex; gap: 6px; min-width: 0; }
+.slide-tab {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slide-tab[aria-current="step"] { background: var(--navy); color: var(--cream); border-color: var(--navy); }
+.slide-tab.finished .ex-num { background: var(--grad-gold); color: var(--navy); }
+.slide-arrow {
+  flex: none;
+  width: 48px; height: 48px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 28px;
+  line-height: 1;
+  color: var(--navy);
+}
+.slide-arrow:disabled { opacity: 0.35; cursor: default; }
+
+.ex-viewport { overflow: hidden; margin: -12px; padding: 12px 0; }
+.ex-track { display: flex; align-items: flex-start; }
+.ex-track.animate { transition: transform 0.55s cubic-bezier(0.22, 0.8, 0.25, 1); }
+.ex-slide { flex: 0 0 100%; min-width: 0; padding: 0 12px; }
+@media (prefers-reduced-motion: reduce) { .ex-track.animate { transition: none; } }
