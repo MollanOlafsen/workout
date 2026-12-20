@@ -12,7 +12,8 @@
   // state.sets[dag][øvelsesindeks] = antall fullførte sett
   // state.done[dag] = ISO-dato dagen ble fullført
   // state.tests[dag] = antall armhevinger på maks-testen
-  function emptyState() { return { v: 1, sets: {}, done: {}, tests: {} }; }
+  // state.started[dag] = tidspunkt (ms) for første sett, state.minutes[dag] = minutter brukt
+  function emptyState() { return { v: 1, sets: {}, done: {}, tests: {}, started: {}, minutes: {} }; }
 
   function load() {
     try {
@@ -20,7 +21,8 @@
       if (!raw) return emptyState();
       var s = JSON.parse(raw);
       if (!s || typeof s !== 'object') return emptyState();
-      return { v: 1, sets: s.sets || {}, done: s.done || {}, tests: s.tests || {} };
+      return { v: 1, sets: s.sets || {}, done: s.done || {}, tests: s.tests || {},
+        started: s.started || {}, minutes: s.minutes || {} };
     } catch (e) {
       return emptyState();
     }
@@ -38,6 +40,7 @@
   var state = load();
   var viewDay = null;       // dagen som vises under «I dag»; null = gjeldende dag
   var confirmReset = false;
+  var celebrate = null;     // dagen som nettopp ble fullført; viser feiringen
 
   // ---- Tale -----------------------------------------------------------------
   //
@@ -157,6 +160,7 @@
     if (!t) { stopTicking(); t = timer = { day: day, i: i, total: total, left: total, endAt: null }; }
     if (t.left <= 0) t.left = total;
     var resumed = t.left < total;
+    markStarted(day);
     t.endAt = Date.now() + t.left * 1000;
     t.spoken = null;
     say(resumed ? 'Fortsett' : 'Start. ' + secondsText(total) + ' ' + EXERCISES[PLAN[day - 1].items[i][0]].name.toLowerCase(), true);
@@ -204,7 +208,7 @@
     timer = null;
     say('Ferdig! Bra jobba.', true);
     signalDone();
-    if (setsFor(day, i) < 1) tapSet(day, i, 1); else render();
+    if (setsFor(day, i) < 1) tapSet(day, i, 1, true); else render();
   }
 
   // Kort pip og vibrasjon når tiden er ute.
@@ -292,13 +296,33 @@
 
   // ---- Handlinger --------------------------------------------------------
 
-  function tapSet(day, i, n) {
+  function markStarted(day) {
+    if (!state.started[day] && !state.done[day]) { state.started[day] = Date.now(); save(); }
+  }
+
+  // timedDone: klokka har allerede sagt «Ferdig! Bra jobba.», så da roses det ikke en gang til.
+  function tapSet(day, i, n, timedDone) {
     if (!state.sets[day]) state.sets[day] = {};
     var undo = setsFor(day, i) === n;
     state.sets[day][i] = undo ? n - 1 : n;
+    if (!undo) markStarted(day);
     save();
-    if (undo) stopRest();
-    else startRestAfter(day, i);
+    if (undo) { stopRest(); render(); return; }
+
+    var item = PLAN[day - 1].items[i];
+    var ex = EXERCISES[item[0]];
+    var praise = PRAISE[Math.floor(Math.random() * PRAISE.length)];
+    if (allSetsDone(day)) {
+      stopRest();
+      toast('Alle sett er tatt! Trykk «Fullfør dag ' + day + '».');
+      say((timedDone ? '' : praise + ' ') + 'Alle sett er tatt. Trykk fullfør.', !timedDone);
+    } else if (setsFor(day, i) >= targetSets(item)) {
+      toast(ex.name + ' er ferdig! ' + praise);
+      startRestAfter(day, i, timedDone ? '' : ex.name + ' er ferdig. ');
+    } else {
+      toast(praise + ' Sett ' + setsFor(day, i) + ' av ' + targetSets(item) + ' er tatt.');
+      startRestAfter(day, i, timedDone ? '' : praise + ' ');
+    }
     render();
   }
 
@@ -306,16 +330,27 @@
     if (timer && timer.day === day) { stopTicking(); timer = null; }
     stopRest();
     state.done[day] = todayIso();
+    var start = state.started[day];
+    if (start) {
+      var min = Math.round((Date.now() - start) / 60000);
+      if (min >= 1 && min <= 90) state.minutes[day] = min;
+    }
     save();
     var type = PLAN[day - 1].type;
-    say(type === 'rest' ? 'God hvile.' : 'Bra jobba! Dag ' + day + ' er fullført.', true);
+    var m = milestone(day);
+    say((type === 'rest' ? 'God hvile.' : 'Bra jobba! Dag ' + day + ' er fullført.') + (m ? ' ' + m.title + '.' : ''), true);
+    var t = document.getElementById('toast');
+    if (t) t.classList.remove('show');
     viewDay = null;
+    celebrate = day;
     render();
     window.scrollTo(0, 0);
   }
 
   function undoDay(day) {
     delete state.done[day];
+    delete state.minutes[day];
+    if (celebrate === day) celebrate = null;
     save();
     render();
   }
@@ -343,7 +378,7 @@
   var restHandle = null;
 
   // Starter pausen etter et sett. Neste sett kan være i samme øvelse eller neste øvelse.
-  function startRestAfter(day, i) {
+  function startRestAfter(day, i, prefix) {
     var items = PLAN[day - 1].items;
     var next = null, cue = null;
     for (var k = i; k < items.length; k++) {
@@ -358,7 +393,7 @@
     }
     if (!next) { stopRest(); return; }
     rest = { endAt: Date.now() + REST_SECONDS * 1000, next: next, cue: cue, total: REST_SECONDS, spoken: null };
-    say('Pause. ' + secondsText(REST_SECONDS) + '. Neste: ' + next + '.' + (cue ? ' Husk: ' + cue : ''));
+    say((prefix || '') + 'Pause. ' + secondsText(REST_SECONDS) + '. Neste: ' + next + '.' + (cue ? ' Husk: ' + cue : ''));
     if (restHandle) clearInterval(restHandle);
     restHandle = setInterval(onRestTick, 200);
   }
@@ -459,28 +494,38 @@
 
   // ---- Trenertips ---------------------------------------------------------
   //
-  // Tipsene står åpne til du lukker dem. Hvilke du har lukket, huskes på enheten.
+  // Forklaringene er åpne første gang du møter en øvelse, og lukket når du har
+  // gjort den før. Åpner eller lukker du dem selv, huskes det på enheten.
 
   var TIPS_KEY = 'kalisthenics28-tips';
-  var tipsClosed = (function () {
+  var tipsState = (function () {
     try { return JSON.parse(localStorage.getItem(TIPS_KEY)) || {}; } catch (e) { return {}; }
   })();
 
   function tipsToggle(id, open) {
-    if (open) delete tipsClosed[id]; else tipsClosed[id] = 1;
-    try { localStorage.setItem(TIPS_KEY, JSON.stringify(tipsClosed)); } catch (e) {}
+    tipsState[id] = open ? 'open' : 'closed';
+    try { localStorage.setItem(TIPS_KEY, JSON.stringify(tipsState)); } catch (e) {}
   }
 
-  function foldout(id, title, cls, children) {
-    var d = h('details', { class: 'coach' + (cls ? ' ' + cls : ''), open: !tipsClosed[id] }, [
+  // Eldre versjoner lagret 1 for lukket.
+  function tipsOpen(id, byDefault) {
+    var v = tipsState[id];
+    if (v === 'open') return true;
+    if (v === 'closed' || v === 1) return false;
+    return byDefault;
+  }
+
+  function foldout(id, title, cls, children, byDefault) {
+    var d = h('details', { class: 'coach' + (cls ? ' ' + cls : ''),
+      open: tipsOpen(id, byDefault === undefined ? true : byDefault) }, [
       h('summary', { text: title }),
     ].concat(children));
     d.addEventListener('toggle', function () { tipsToggle(id, d.open); });
     return d;
   }
 
-  function list(items) {
-    return h('ul', { class: 'coach-list' }, items.map(function (t) { return h('li', { text: t }); }));
+  function list(items, ordered) {
+    return h(ordered ? 'ol' : 'ul', { class: 'coach-list' }, items.map(function (t) { return h('li', { text: t }); }));
   }
 
   function tipLine(label, text, cls) {
@@ -490,14 +535,28 @@
     return p;
   }
 
-  function exerciseTips(key) {
+  // Har øvelsen vært med på en fullført dag før denne?
+  function seenBefore(key, day) {
+    for (var d = 1; d < day; d++) {
+      if (!state.done[d] || PLAN[d - 1].type !== 'work') continue;
+      if (PLAN[d - 1].items.some(function (item) { return item[0] === key; })) return true;
+    }
+    return false;
+  }
+
+  function exerciseTips(key, day) {
     var ex = EXERCISES[key];
     if (!ex.steps) return null;
-    return foldout('ex-' + key, 'Trenerens tips', null, [
-      list(ex.steps),
-      tipLine('Nybegynner?', ex.easy, 'easy'),
-      tipLine('Pust:', ex.breath),
-      tipLine('Unngå:', ex.avoid),
+    var first = !seenBefore(key, day || 1);
+    return h('div', { class: 'ex-tips' }, [
+      foldout('ex-' + key, 'Slik gjør du det', null, [
+        list(ex.steps, true),
+        tipLine('Pust:', ex.breath),
+        tipLine('Vanlig feil:', ex.avoid, 'avoid'),
+      ], first),
+      ex.easy ? foldout('easy-' + key, 'For tungt? Ta den lette varianten', 'easy', [
+        h('p', { class: 'coach-line', text: ex.easy }),
+      ], false) : null,
     ]);
   }
 
@@ -510,10 +569,348 @@
       h('p', { class: 'hint', text: SAFETY }),
     ]);
   }
+  // ---- Fremgang og motivasjon -----------------------------------------
+  //
+  // Dager på rad, sum av alle repetisjoner og milepæler. Alt regnes ut fra state.
+
+  function isoOf(date) {
+    var m = String(date.getMonth() + 1), d = String(date.getDate());
+    return date.getFullYear() + '-' + (m.length < 2 ? '0' + m : m) + '-' + (d.length < 2 ? '0' + d : d);
+  }
+
+  // Antall kalenderdager på rad med minst én fullført dag (hviledager teller),
+  // som slutter i dag eller i går.
+  function streak() {
+    var dates = {};
+    Object.keys(state.done).forEach(function (d) { dates[state.done[d]] = 1; });
+    var cursor = new Date();
+    if (!dates[isoOf(cursor)]) cursor.setDate(cursor.getDate() - 1);
+    var n = 0;
+    while (dates[isoOf(cursor)]) { n++; cursor.setDate(cursor.getDate() - 1); }
+    return n;
+  }
+
+  // Øvelser slås sammen i grupper: alle armhevingsvariantene teller som armhevinger.
+  var GROUPS = [
+    { keys: ['pu', 'pi', 'pd'], name: 'armhevinger' },
+    { keys: ['sq'], name: 'knebøy' },
+    { keys: ['lu'], name: 'utfall' },
+    { keys: ['pl'], name: 'planke', timed: true },
+    { keys: ['kn'], name: 'kneløft', timed: true },
+  ];
+
+  // Repetisjoner (eller sekunder) per gruppe for én dag, eller for alle dager.
+  function tally(onlyDay) {
+    var sum = {};
+    for (var day = 1; day <= TOTAL; day++) {
+      if (onlyDay && day !== onlyDay) continue;
+      var entry = PLAN[day - 1];
+      if (entry.type !== 'work') continue;
+      entry.items.forEach(function (item, i) {
+        var n = setsFor(day, i);
+        if (!n) return;
+        sum[item[0]] = (sum[item[0]] || 0) + (item.length === 3 ? n * item[2] : item[1]);
+      });
+    }
+    var out = [];
+    GROUPS.forEach(function (g) {
+      var v = 0;
+      g.keys.forEach(function (k) { v += sum[k] || 0; });
+      if (v) out.push({ name: g.name, value: v, timed: !!g.timed });
+    });
+    return out;
+  }
+
+  function fmtDuration(sec) {
+    if (sec < 60) return sec + ' s';
+    var m = Math.floor(sec / 60), r = sec % 60;
+    return m + ' min' + (r ? ' ' + r + ' s' : '');
+  }
+
+  function tallyText(list) {
+    return list.map(function (t) {
+      return t.timed ? fmtDuration(t.value) + ' ' + t.name : t.value + ' ' + t.name;
+    }).join(' · ');
+  }
+
+  function testDays() {
+    var out = [];
+    PLAN.forEach(function (entry, idx) { if (entry.type === 'test' || entry.type === 'final') out.push(idx + 1); });
+    return out;
+  }
+
+  // Milepæl for en fullført dag, eller null.
+  function milestone(day) {
+    if (day === TOTAL) return { title: 'Alle 28 dager er fullført', text: 'Du har gjennomført hele programmet. Det er det få som gjør. Vær stolt!' };
+    if (day === 1) return { title: 'Første økt er i boks', text: 'Det vanskeligste er å begynne, og det har du nå gjort.' };
+    if (day === 7) return { title: 'Første uke er ferdig', text: 'Én uke med trening. Det er her vanen begynner å sitte.' };
+    if (day === 14) return { title: 'Halvveis', text: 'To uker er gjennomført. Du er halvveis gjennom programmet.' };
+    if (day === 21) return { title: 'Tre uker er ferdig', text: 'Bare én uke igjen. Nå er det innspurt!' };
+    var s = streak();
+    if (s === 3 || s === 7 || s === 10 || s === 14 || s === 21) {
+      return { title: s + ' dager på rad', text: 'Du har ikke hoppet over en eneste dag. Sånn bygges form.' };
+    }
+    return null;
+  }
+
+  function previewText(day) {
+    var entry = PLAN[day - 1];
+    if (entry.type === 'rest') return 'Hviledag';
+    if (entry.type !== 'work') return 'Maks armhevinger';
+    return entry.items.map(function (item) {
+      var name = EXERCISES[item[0]].name;
+      return item.length === 3 ? name + ' ' + item[1] + ' × ' + item[2] : name + ' ' + item[1] + ' s';
+    }).join(' · ');
+  }
+
+  // Kort beskjed øverst på skjermen, f.eks. ros etter et sett.
+  var toastHandle = null;
+  function toast(text) {
+    var el = document.getElementById('toast');
+    if (!el) {
+      el = h('div', { class: 'toast', id: 'toast', role: 'status', 'aria-live': 'polite' });
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.classList.remove('show');
+    void el.offsetWidth; // start animasjonen på nytt
+    el.classList.add('show');
+    if (toastHandle) clearTimeout(toastHandle);
+    toastHandle = setTimeout(function () { el.classList.remove('show'); }, 2600);
+  }
+
+  function statusLine(have, want) {
+    if (have === 0) return 'Klar? Start med oppvarmingen.';
+    if (have >= want) return 'Alle sett er tatt. Sterkt!';
+    if (want - have === 1) return 'Siste sett. Du klarer det!';
+    if (have >= want / 2) return 'Over halvveis. Stå på!';
+    return 'Godt i gang!';
+  }
+
+  function pill(text, cls) { return h('span', { class: 'pill' + (cls ? ' ' + cls : ''), text: text }); }
+
+  function stat(num, lbl) {
+    return h('div', { class: 'result' }, [
+      h('div', { class: 'lbl', text: lbl }),
+      h('div', { class: 'num', text: num }),
+    ]);
+  }
+
+  // ---- Oppsett: én eller to kolonner ------------------------------------
+  //
+  // «auto» gir to kolonner på brede skjermer (f.eks. iPad liggende).
+  // Valget huskes på enheten.
+
+  var LAYOUT_KEY = 'kalisthenics28-oppsett';
+  var layout = (function () {
+    try { return localStorage.getItem(LAYOUT_KEY) || 'auto'; } catch (e) { return 'auto'; }
+  })();
+
+  function applyLayout() {
+    var w = window.innerWidth;
+    var wide = layout === 'two' ? w >= 700 : layout === 'auto' ? w >= 900 : false;
+    document.body.classList.toggle('wide', wide);
+  }
+
+  function setLayout(v) {
+    layout = v;
+    try { localStorage.setItem(LAYOUT_KEY, v); } catch (e) {}
+    applyLayout();
+    render();
+  }
+
+  window.addEventListener('resize', applyLayout);
+  window.addEventListener('orientationchange', applyLayout);
 
   // ---- Visning: I dag ----------------------------------------------------
 
+  function totalSets(day) {
+    var have = 0, want = 0;
+    PLAN[day - 1].items.forEach(function (item, i) {
+      want += targetSets(item);
+      have += Math.min(setsFor(day, i), targetSets(item));
+    });
+    return { have: have, want: want };
+  }
+
+  // Det mørke toppfeltet: dag, uke, dager på rad, dagens mål og fremdrift i økta.
+  function dayHero(day, cur) {
+    var entry = PLAN[day - 1];
+    var isTest = entry.type === 'test' || entry.type === 'final';
+    var s = streak();
+    var week = Math.floor((day - 1) / 7) + 1;
+    var parts = [
+      h('div', { class: 'kicker' + (isTest ? ' test' : ''), text: TYPE_LABEL[entry.type] }),
+      h('h1', { text: 'Dag ' + day }),
+      h('div', { class: 'pills' }, [
+        pill('Uke ' + week + ' av 4'),
+        pill(doneCount() + ' av ' + TOTAL + ' dager fullført'),
+        s >= 2 ? pill(s + ' dager på rad', 'gold') : null,
+      ]),
+    ];
+    if (DAY_FOCUS[day - 1]) {
+      parts.push(h('div', { class: 'focus' }, [
+        h('div', { class: 'focus-label', text: 'Dagens mål' }),
+        h('p', { text: DAY_FOCUS[day - 1] }),
+      ]));
+    }
+    if (entry.type === 'work' && !state.done[day]) {
+      var t = totalSets(day);
+      var fill = h('div');
+      fill.style.width = Math.round((t.have / t.want) * 100) + '%';
+      parts.push(h('div', { class: 'session' }, [
+        h('div', { class: 'session-top' }, [
+          h('span', { class: 'session-status', text: statusLine(t.have, t.want) }),
+          h('span', { class: 'session-count', text: t.have + ' av ' + t.want + ' sett' }),
+        ]),
+        h('div', { class: 'bar hero-bar', role: 'progressbar', 'aria-label': 'Sett i dagens økt',
+          'aria-valuemin': '0', 'aria-valuemax': String(t.want), 'aria-valuenow': String(t.have) }, [fill]),
+      ]));
+    }
+    if (cur && day !== cur) {
+      parts.push(h('button', { class: 'btn ghost small', type: 'button', text: 'Til dagens økt (dag ' + cur + ')',
+        onclick: function () { viewDay = null; render(); } }));
+    }
+    return h('div', { class: 'day-head' }, parts);
+  }
+
+  function exerciseCard(day, item, i) {
+    var ex = EXERCISES[item[0]];
+    var timed = item.length === 2;
+    var target = timed ? item[1] + ' s' : item[1] + ' × ' + item[2];
+    var n = targetSets(item);
+    var have = setsFor(day, i);
+    var finished = have >= n;
+    var buttons = [];
+    for (var s = 1; s <= n; s++) {
+      (function (s) {
+        buttons.push(h('button', {
+          class: 'set', type: 'button',
+          'aria-pressed': have >= s ? 'true' : 'false',
+          'aria-label': ex.name + ', ' + (timed ? item[1] + ' sekunder' : 'sett ' + s + ' av ' + n),
+          text: timed ? item[1] + ' s' : String(item[2]),
+          onclick: function () { tapSet(day, i, s); },
+        }));
+      })(s);
+    }
+
+    var cap = h('div', { class: 'fig-caption', 'aria-hidden': 'true' });
+    var fig = FIGURES.create(item[0], ex.name + ', vist med en figur', { hot: ex.hot, caption: cap, labels: ex.phases });
+
+    return h('section', { class: 'card ex-card' + (finished ? ' finished' : '') }, [
+      h('div', { class: 'ex-head' }, [
+        h('div', { class: 'ex-name' }, [
+          h('span', { class: 'ex-num', text: String(i + 1) }),
+          document.createTextNode(ex.name),
+        ]),
+        h('div', { class: 'ex-target', text: finished ? 'Ferdig ✓' : target }),
+      ]),
+      h('div', { class: 'figure-wrap ex-fig' }, [fig, cap]),
+      h('div', { class: 'ex-act' }, [
+        timed ? clockBox(day, i, item[1]) : null,
+        h('div', { class: 'sets-label', text: timed ? 'Start klokka, eller trykk når du er ferdig' : 'Trykk på et sett når du har tatt det' }),
+        h('div', { class: 'sets' }, buttons),
+      ]),
+      h('div', { class: 'ex-info' }, [
+        ex.how ? h('p', { class: 'ex-how', text: ex.how }) : null,
+        ex.hint ? h('p', { class: 'hint', text: ex.hint }) : null,
+        ex.feel ? h('div', { class: 'info-row feel' }, [
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('p', {}, [h('strong', { text: 'Kjenn det her (oransje på figuren): ' }), document.createTextNode(ex.feel)]),
+        ]) : null,
+        ex.cue ? h('div', { class: 'info-row cue' }, [
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('p', {}, [h('strong', { text: 'Husk: ' }), document.createTextNode(ex.cue)]),
+        ]) : null,
+        ex.why ? h('div', { class: 'info-row why' }, [
+          h('span', { class: 'dot', 'aria-hidden': 'true' }),
+          h('p', {}, [h('strong', { text: 'Derfor: ' }), document.createTextNode(ex.why)]),
+        ]) : null,
+        exerciseTips(item[0], day),
+      ]),
+    ]);
+  }
+
+  // Feiring rett etter at en dag er fullført.
+  function renderCelebration(root, day) {
+    var entry = PLAN[day - 1];
+    var m = milestone(day);
+    var s = streak();
+    var left = TOTAL - doneCount();
+    var confetti = h('div', { class: 'confetti', 'aria-hidden': 'true' });
+    for (var c = 0; c < 18; c++) {
+      var piece = h('i');
+      piece.style.left = (4 + Math.random() * 92) + '%';
+      piece.style.animationDelay = (Math.random() * 0.6) + 's';
+      piece.style.transform = 'rotate(' + Math.round(Math.random() * 360) + 'deg)';
+      confetti.appendChild(piece);
+    }
+
+    var title = entry.type === 'rest' ? 'God hvile!' : entry.type === 'work' ? 'Bra jobba!' : 'Testen er tatt!';
+    root.appendChild(h('div', { class: 'day-head celebrate' }, [
+      confetti,
+      h('div', { class: 'kicker', text: 'Dag ' + day + ' er fullført' }),
+      h('h1', { text: title }),
+      m ? h('p', { class: 'milestone' }, [h('strong', { text: m.title + '. ' }), document.createTextNode(m.text)]) : null,
+    ]));
+
+    var stats = [];
+    if (state.minutes[day]) stats.push(stat(String(state.minutes[day]), 'Minutter'));
+    stats.push(stat(String(s), s === 1 ? 'Dag på rad' : 'Dager på rad'));
+    stats.push(stat(String(left), left === 1 ? 'Dag igjen' : 'Dager igjen'));
+    var side = [h('div', { class: 'results' }, stats)];
+
+    if (entry.type === 'work') {
+      side.push(h('section', { class: 'card' }, [
+        h('div', { class: 'kicker', text: 'Dette gjorde du i dag' }),
+        h('p', { class: 'big-line', text: tallyText(tally(day)) }),
+        h('p', { class: 'hint', text: 'Totalt i programmet: ' + tallyText(tally()) }),
+      ]));
+    }
+    if (entry.type === 'test' || entry.type === 'final') {
+      var v = state.tests[day];
+      var prev = testDays().filter(function (d) { return d < day && state.tests[d] !== undefined; });
+      var text = v + ' armhevinger på rad.';
+      if (prev.length) {
+        var diff = v - state.tests[prev[0]];
+        text += diff > 0 ? ' Det er ' + diff + ' flere enn på dag ' + prev[0] + '!'
+          : diff === 0 ? ' Like mange som på dag ' + prev[0] + '. Formen holder.'
+          : ' Litt færre enn på dag ' + prev[0] + ', og det er helt normalt en dag. Det er treningen som teller.';
+      } else {
+        text += ' Det er tallet du skal slå på neste test.';
+      }
+      side.push(h('section', { class: 'card test' }, [
+        h('div', { class: 'kicker', text: 'Resultat' }),
+        h('p', { class: 'big-line', text: text }),
+      ]));
+    }
+
+    var next = day < TOTAL ? day + 1 : null;
+    var nextCard = next ? h('section', { class: 'card next-card' }, [
+      h('div', { class: 'kicker', text: 'Neste gang · dag ' + next }),
+      h('p', { class: 'next-plan', text: previewText(next) }),
+      DAY_FOCUS[next - 1] ? h('p', { class: 'hint', text: DAY_FOCUS[next - 1] }) : null,
+      h('button', { class: 'btn', type: 'button', text: 'Se dag ' + next,
+        onclick: function () { celebrate = null; render(); window.scrollTo(0, 0); } }),
+    ]) : h('section', { class: 'card next-card' }, [
+      h('p', { text: 'Se alle resultatene dine under Oversikt.' }),
+      h('a', { class: 'btn', href: '#oversikt', text: 'Se oversikten' }),
+    ]);
+
+    root.appendChild(h('div', { class: 'day-grid' }, [
+      h('div', { class: 'day-side' }, side),
+      h('div', { class: 'day-main' }, [
+        nextCard,
+        h('button', { class: 'btn ghost small', type: 'button', text: 'Angre fullføringen',
+          onclick: function () { undoDay(day); } }),
+      ]),
+    ]));
+  }
+
   function renderDay(root) {
+    if (celebrate && state.done[celebrate]) { renderCelebration(root, celebrate); return; }
+    celebrate = null;
+
     var cur = currentDay();
     var day = viewDay || cur;
 
@@ -528,62 +925,23 @@
     }
 
     var entry = PLAN[day - 1];
-    var isTest = entry.type === 'test' || entry.type === 'final';
     var done = state.done[day];
+    root.appendChild(dayHero(day, cur));
 
-    root.appendChild(h('div', { class: 'day-head' }, [
-      h('div', { class: 'kicker' + (isTest ? ' test' : ''), text: TYPE_LABEL[entry.type] }),
-      h('h1', { text: 'Dag ' + day }),
-      cur && day !== cur
-        ? h('button', { class: 'btn ghost small', type: 'button', text: 'Til dagens økt (dag ' + cur + ')',
-            onclick: function () { viewDay = null; render(); } })
-        : null,
-    ]));
+    var side = h('div', { class: 'day-side' });
+    var main = h('div', { class: 'day-main' });
+    root.appendChild(h('div', { class: 'day-grid' }, [side, main]));
 
     if (entry.type === 'work') {
-      root.appendChild(coachCard(day));
-      entry.items.forEach(function (item, i) {
-        var ex = EXERCISES[item[0]];
-        var timed = item.length === 2;
-        var target = timed ? item[1] + ' s' : item[1] + ' × ' + item[2];
-        var n = targetSets(item);
-        var have = setsFor(day, i);
-        var buttons = [];
-        for (var s = 1; s <= n; s++) {
-          (function (s) {
-            buttons.push(h('button', {
-              class: 'set', type: 'button',
-              'aria-pressed': have >= s ? 'true' : 'false',
-              'aria-label': ex.name + ', ' + (timed ? item[1] + ' sekunder' : 'sett ' + s + ' av ' + n),
-              text: timed ? item[1] + ' s' : String(item[2]),
-              onclick: function () { tapSet(day, i, s); },
-            }));
-          })(s);
-        }
-        root.appendChild(h('section', { class: 'card' }, [
-          h('div', { class: 'ex-top' }, [
-            FIGURES.create(item[0], ex.name + ', vist med en figur'),
-            h('div', { class: 'ex-text' }, [
-              h('div', { class: 'ex-head' }, [
-                h('div', { class: 'ex-name', text: ex.name }),
-                h('div', { class: 'ex-target', text: target }),
-              ]),
-              ex.how ? h('p', { class: 'ex-how', text: ex.how }) : null,
-              ex.hint ? h('p', { class: 'hint', text: ex.hint }) : null,
-            ]),
-          ]),
-          exerciseTips(item[0]),
-          timed ? clockBox(day, i, item[1]) : null,
-          h('div', { class: 'sets' }, buttons),
-        ]));
-      });
+      side.appendChild(coachCard(day));
+      entry.items.forEach(function (item, i) { main.appendChild(exerciseCard(day, item, i)); });
 
       if (done) {
-        root.appendChild(doneRow(day, done));
+        main.appendChild(doneRow(day, done));
       } else {
         var ready = allSetsDone(day);
-        root.appendChild(h('button', {
-          class: 'btn', type: 'button', disabled: !ready,
+        main.appendChild(h('button', {
+          class: 'btn finish', type: 'button', disabled: !ready,
           text: ready ? 'Fullfør dag ' + day : 'Kryss av alle sett først',
           onclick: function () { completeDay(day); },
         }));
@@ -592,14 +950,14 @@
     }
 
     if (entry.type === 'rest') {
-      root.appendChild(h('section', { class: 'card rest' }, [
+      main.appendChild(h('section', { class: 'card rest' }, [
         h('h2', { text: 'Ingen trening i dag' }),
         h('p', { text: 'Hviledagen er en del av programmet. Musklene blir sterkere når de får hvile.' }),
         list(REST_TIPS),
         done ? null : h('button', { class: 'btn', type: 'button', text: 'Marker som fullført',
           onclick: function () { completeDay(day); } }),
       ]));
-      if (done) root.appendChild(doneRow(day, done));
+      if (done) main.appendChild(doneRow(day, done));
       return;
     }
 
@@ -608,15 +966,19 @@
       type: 'number', id: 'test-input', inputmode: 'numeric', min: '0', step: '1',
       value: state.tests[day] !== undefined ? String(state.tests[day]) : null,
     });
-    root.appendChild(coachCard(day));
-    root.appendChild(h('section', { class: 'card test' }, [
-      h('div', { class: 'ex-top' }, [
-        FIGURES.create('pu', 'Armhevinger, vist med en figur'),
-        h('h2', { text: 'Maks armhevinger' }),
+    var prev = testDays().filter(function (d) { return d < day && state.tests[d] !== undefined; });
+    side.appendChild(coachCard(day));
+    var cap = h('div', { class: 'fig-caption', 'aria-hidden': 'true' });
+    main.appendChild(h('section', { class: 'card test' }, [
+      h('div', { class: 'figure-wrap' }, [
+        FIGURES.create('pu', 'Armhevinger, vist med en figur', { hot: EXERCISES.pu.hot, caption: cap, labels: EXERCISES.pu.phases }),
+        cap,
       ]),
+      h('h2', { text: 'Maks armhevinger' }),
       h('p', { text: 'Ta så mange armhevinger du klarer på rad, og skriv inn antallet.' }),
+      prev.length ? h('p', { class: 'beat', text: 'Tallet å slå: ' + state.tests[prev[prev.length - 1]] + ' (dag ' + prev[prev.length - 1] + ')' }) : null,
       list(TEST_TIPS),
-      exerciseTips('pu'),
+      exerciseTips('pu', day),
       h('div', { class: 'row' }, [
         h('label', { for: 'test-input', text: 'Antall' }),
         input,
@@ -624,9 +986,8 @@
           onclick: function () { saveTest(day, input.value); } }),
       ]),
     ]));
-    if (done) root.appendChild(doneRow(day, done));
+    if (done) main.appendChild(doneRow(day, done));
   }
-
   function doneRow(day, iso) {
     return h('div', { class: 'row' }, [
       h('p', { class: 'done-note', text: 'Fullført ' + fmtDate(iso) }),
@@ -641,9 +1002,14 @@
     var cur = currentDay();
     var n = doneCount();
 
+    var s = streak();
     root.appendChild(h('div', { class: 'day-head' }, [
       h('div', { class: 'kicker', text: 'Fremgang' }),
       h('h1', { text: n + ' av ' + TOTAL }),
+      h('div', { class: 'pills' }, [
+        pill(s === 1 ? '1 dag på rad' : s + ' dager på rad', s >= 2 ? 'gold' : null),
+        pill((TOTAL - n) + ' dager igjen'),
+      ]),
     ]));
 
     var fill = h('div');
@@ -665,7 +1031,7 @@
         (state.done[day] ? ', fullført' : '') + (day === cur ? ', dagens økt' : '');
       return h('button', {
         class: cls, type: 'button', 'aria-label': label,
-        onclick: function () { viewDay = day; location.hash = '#i-dag'; render(); window.scrollTo(0, 0); },
+        onclick: function () { viewDay = day; celebrate = null; location.hash = '#i-dag'; render(); window.scrollTo(0, 0); },
       }, [
         h('span', { text: String(day) }),
         SHORT[entry.type] ? h('small', { text: SHORT[entry.type] }) : null,
@@ -674,12 +1040,17 @@
     root.appendChild(h('div', { class: 'grid' }, cells));
     root.appendChild(h('p', { class: 'hint', text: 'Mørk = fullført. Gullramme = dagens økt. Trykk på en dag for å åpne den.' }));
 
+    var totals = tally();
+    if (totals.length) {
+      root.appendChild(h('h2', { text: 'Så langt har du tatt' }));
+      root.appendChild(h('div', { class: 'results totals' }, totals.map(function (t) {
+        return stat(t.timed ? fmtDuration(t.value) : String(t.value), t.name);
+      })));
+    }
+
     root.appendChild(h('h2', { text: 'Maks armhevinger' }));
-    var testDays = [];
-    PLAN.forEach(function (entry, idx) {
-      if (entry.type === 'test' || entry.type === 'final') testDays.push(idx + 1);
-    });
-    root.appendChild(h('div', { class: 'results' }, testDays.map(function (d) {
+    var tests = testDays();
+    root.appendChild(h('div', { class: 'results' }, tests.map(function (d) {
       var v = state.tests[d];
       return h('div', { class: 'result' }, [
         h('div', { class: 'lbl', text: 'Dag ' + d }),
@@ -687,7 +1058,7 @@
       ]);
     })));
 
-    var recorded = testDays.filter(function (d) { return state.tests[d] !== undefined; });
+    var recorded = tests.filter(function (d) { return state.tests[d] !== undefined; });
     if (recorded.length >= 2) {
       var first = state.tests[recorded[0]];
       var last = state.tests[recorded[recorded.length - 1]];
@@ -697,6 +1068,14 @@
           (diff > 0 ? '+' : '') + diff + ' armhevinger.',
       }));
     }
+
+    root.appendChild(h('h2', { text: 'Oppsett' }));
+    var opts = [['auto', 'Automatisk'], ['one', 'Én kolonne'], ['two', 'To kolonner']];
+    root.appendChild(h('div', { class: 'segmented', role: 'group', 'aria-label': 'Oppsett' }, opts.map(function (o) {
+      return h('button', { type: 'button', 'aria-pressed': layout === o[0] ? 'true' : 'false', text: o[1],
+        onclick: function () { setLayout(o[0]); } });
+    })));
+    root.appendChild(h('p', { class: 'hint', text: 'Automatisk gir to kolonner på brede skjermer, som iPad liggende, og én kolonne når du holder den stående. To kolonner krever minst et nettbrett.' }));
 
     if (!storageOk) {
       root.appendChild(h('p', { class: 'hint', text: 'Nettleseren lar ikke appen lagre fremgangen. Den forsvinner når siden lukkes.' }));
@@ -720,9 +1099,11 @@
   // ---- Ruting ------------------------------------------------------------
 
   function render() {
+    applyLayout();
     var route = location.hash === '#oversikt' ? 'oversikt' : 'i-dag';
     var root = document.getElementById('view');
     root.textContent = '';
+    root.setAttribute('data-route', route);
     if (route === 'oversikt') renderOverview(root); else renderDay(root);
     var oldBar = document.getElementById('rest-bar');
     if (oldBar) oldBar.remove();
@@ -736,7 +1117,11 @@
     });
   }
 
-  window.addEventListener('hashchange', function () { confirmReset = false; render(); });
+  window.addEventListener('hashchange', function () {
+    confirmReset = false;
+    if (location.hash === '#oversikt') celebrate = null;
+    render();
+  });
   var speechBtn = document.getElementById('speech-toggle');
   if (speechBtn) speechBtn.addEventListener('click', toggleSpeech);
   renderSpeechButton();

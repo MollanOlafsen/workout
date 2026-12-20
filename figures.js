@@ -193,6 +193,16 @@ var FIGURES = (function () {
     ['o', 'handF', 2.0, 'skin'],
   ];
 
+  // Muskelgrupper som kan lyse opp på figuren («her skal du kjenne det»).
+  // Verdiene er indekser i PARTS. Overlegget legges rett over sin kroppsdel.
+  var HOT = {
+    chest: [12],
+    arms: [20, 22],
+    core: [12, 14],
+    thighs: [11, 2],
+    glutes: [15],
+  };
+
   function fmt(n) { return String(Math.round(n * 100) / 100); }
   function pt(p) { return fmt(p[0]) + ' ' + fmt(p[1]); }
 
@@ -235,6 +245,14 @@ var FIGURES = (function () {
         ? capsulePath(d[part[1]], part[2], d[part[3]], part[4])
         : circlePath(d[part[1]], part[2]));
     });
+    fig.hot.forEach(function (h) { h.path.setAttribute('d', fig.paths[h.i].getAttribute('d')); });
+  }
+
+  // Teksten under figuren følger bevegelsen: første halvdel går mot stilling B.
+  function caption(fig, phase) {
+    if (!fig.cap || !fig.labels) return;
+    var text = fig.labels[phase < 0.5 ? 0 : 1];
+    if (text !== fig.capText) { fig.capText = text; fig.cap.textContent = text; }
   }
 
   // Én felles animasjonsløkke for alle figurer på siden.
@@ -245,12 +263,15 @@ var FIGURES = (function () {
     live.forEach(function (fig) {
       var phase = (now / 1000 / fig.dur) % 1;
       draw(fig, (1 - Math.cos(phase * 2 * Math.PI)) / 2);
+      caption(fig, phase);
     });
     if (live.length) requestAnimationFrame(tick); else running = false;
   }
 
   // Lager en <svg> for øvelsen, eller null om øvelsen ikke har figur.
   // opts.pose: 0 eller 1 tegner én fast stilling (brukes til forhåndsvisning).
+  // opts.hot: muskelgrupper som skal lyse i gull, f.eks. ['chest', 'arms'].
+  // opts.caption + opts.labels: et element som viser hva figuren gjør akkurat nå.
   function create(key, label, opts) {
     var def = DEFS[key];
     if (!def) return null;
@@ -265,15 +286,27 @@ var FIGURES = (function () {
       svg.appendChild(el('rect', { x: r.x, y: r.y, width: r.w, height: r.h, rx: 2, class: 'fig-prop' }));
     });
 
-    var fig = { svg: svg, A: def.poses[0], B: def.poses[1], dur: def.dur, paths: [] };
+    var fig = { svg: svg, A: def.poses[0], B: def.poses[1], dur: def.dur, paths: [], hot: [],
+      cap: opts.caption || null, labels: opts.labels || null };
     PARTS.forEach(function (part) {
       var path = el('path', { class: 'fig-' + part[part.length - 1] });
       fig.paths.push(path);
       svg.appendChild(path);
     });
+    var seen = {};
+    (opts.hot || []).forEach(function (name) {
+      (HOT[name] || []).forEach(function (i) {
+        if (seen[i]) return;
+        seen[i] = 1;
+        var path = el('path', { class: 'fig-hot' });
+        fig.hot.push({ i: i, path: path });
+        svg.insertBefore(path, fig.paths[i].nextSibling); // rett over sin kroppsdel
+      });
+    });
 
     var fixed = opts.pose !== undefined ? opts.pose : (reducedMotion() ? 1 : null);
     draw(fig, fixed === null ? 0 : fixed);
+    if (fig.cap && fig.labels) fig.cap.textContent = fig.labels[0];
     if (fixed === null) {
       live.push(fig);
       if (!running) { running = true; requestAnimationFrame(tick); }
