@@ -381,7 +381,7 @@
   // Starter pausen etter et sett. Neste sett kan være i samme øvelse eller neste øvelse.
   function startRestAfter(day, i, prefix) {
     var items = PLAN[day - 1].items;
-    var next = null, cue = null;
+    var next = null, cue = null, nextI = null;
     for (var k = i; k < items.length; k++) {
       var have = setsFor(day, k), want = targetSets(items[k]);
       if (have < want) {
@@ -389,12 +389,17 @@
         next = items[k].length === 3 ? ex + ', sett ' + (have + 1) + ' av ' + want : ex;
         // Huskeregel før en ny øvelse, ikke før hvert sett.
         if (have === 0 || k !== i) cue = EXERCISES[items[k][0]].cue || null;
+        nextI = k;
         break;
       }
     }
     if (!next) { stopRest(); return; }
-    rest = { endAt: Date.now() + REST_SECONDS * 1000, next: next, cue: cue, total: REST_SECONDS, spoken: null };
-    say((prefix || '') + 'Pause. ' + secondsText(REST_SECONDS) + '. Neste: ' + next + '.' + (cue ? ' Husk: ' + cue : ''));
+    // Er neste øvelse på tid, starter klokka av seg selv når pausen er over.
+    var timed = items[nextI].length === 2;
+    rest = { endAt: Date.now() + REST_SECONDS * 1000, next: next, cue: cue, total: REST_SECONDS, spoken: null,
+      day: day, i: nextI, timed: timed };
+    say((prefix || '') + 'Pause. ' + secondsText(REST_SECONDS) + '. Neste: ' + next + '.' +
+      (timed ? ' Klokka starter av seg selv.' : '') + (cue ? ' Husk: ' + cue : ''));
     if (restHandle) clearInterval(restHandle);
     restHandle = setInterval(onRestTick, 200);
   }
@@ -422,10 +427,40 @@
     var face = document.getElementById('rest-face');
     if (face) face.textContent = fmtClock(left);
     if (left > 0) { countdownSpeech(rest, left); return; }
-    var next = rest.next;
+    var r = rest;
     stopRest();
-    say('Kjør! ' + next, true);
     signalDone();
+    if (r.timed) { autoStart(r.day, r.i); return; }
+    say('Kjør! ' + r.next, true);
+  }
+
+  // Starter klokka for en øvelse på tid uten at du må trykke. Viser øvelsen først.
+  function autoStart(day, i) {
+    if (state.done[day] || setsFor(day, i) >= 1) return;
+    slide = { day: day, i: i };
+    startTimer(day, i, PLAN[day - 1].items[i][1]);
+    var face = document.getElementById('clock-face');
+    if (face && !document.body.classList.contains('wide') && face.scrollIntoView) {
+      face.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
+  // «Hopp over» før en øvelse på tid gir 5 sekunder til å komme i posisjon.
+  function skipRest() {
+    if (!rest) return;
+    if (rest.timed && (rest.endAt - Date.now()) > 5500) {
+      rest.endAt = Date.now() + 5000;
+      rest.total = 5;
+      rest.spoken = null;
+      rest.next = 'Gjør deg klar: ' + EXERCISES[PLAN[rest.day - 1].items[rest.i][0]].name;
+      say('Gjør deg klar. Starter om 5 sekunder.', true);
+      render();
+      return;
+    }
+    var r = rest;
+    stopRest();
+    if (r.timed) autoStart(r.day, r.i);
+    else say('Kjør! ' + r.next, true);
   }
 
   function restBar() {
@@ -436,15 +471,12 @@
         h('div', { class: 'kicker', text: 'Pause' }),
         h('div', { class: 'rest-next', text: 'Neste: ' + rest.next }),
         rest.cue ? h('div', { class: 'rest-cue', text: rest.cue }) : null,
+        rest.timed ? h('div', { class: 'rest-auto', text: 'Klokka starter av seg selv' }) : null,
       ]),
       h('div', { class: 'rest-face', id: 'rest-face', text: fmtClock(left) }),
       h('div', { class: 'rest-buttons' }, [
         h('button', { class: 'btn ghost small', type: 'button', text: '+15 s', onclick: function () { addRest(15); } }),
-        h('button', { class: 'btn small', type: 'button', text: 'Hopp over', onclick: function () {
-          var next = rest && rest.next;
-          stopRest();
-          if (next) say('Kjør! ' + next, true);
-        } }),
+        h('button', { class: 'btn small', type: 'button', text: 'Hopp over', onclick: skipRest }),
       ]),
     ]);
   }
@@ -809,7 +841,7 @@
       h('div', { class: 'figure-wrap ex-fig' }, [fig, cap]),
       h('div', { class: 'ex-act' }, [
         timed ? clockBox(day, i, item[1]) : null,
-        h('div', { class: 'sets-label', text: timed ? 'Start klokka, eller trykk når du er ferdig' : 'Trykk på et sett når du har tatt det' }),
+        h('div', { class: 'sets-label', text: timed ? 'Klokka starter av seg selv når pausen er over. Du kan også trykke Start.' : 'Trykk på et sett når du har tatt det' }),
         h('div', { class: 'sets' }, buttons),
       ]),
       h('div', { class: 'ex-info' }, [
